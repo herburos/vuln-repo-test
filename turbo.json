@@ -1,0 +1,33 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "globalDependencies": ["**/.env.*local"],
+  "pipeline": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
+    },
+    "clean": {
+      "cache": false
+    },
+    "lint": {
+      "dependsOn": ["^build"]
+    },
+    "test": {
+      "dependsOn": ["^build"]
+    },
+    "deploy": {
+      "dependsOn": ["^build"]
+    },
+    "publish-package": {
+      "dependsOn": ["^build"],
+      "cache": false
+    },
+    "publish-alpha": {
+      "dependsOn": ["^build"],
+      "cache": false
+    },
+    "migrate-up": {},
+    "migrate-down": {},
+    "local": {}
+  }
+}

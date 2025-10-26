@@ -1,0 +1,15 @@
+
+AWSTemplateFormatVersion: '2010-09-09'
+Description: |
+  Insecure EC2 Security Group - allows all inbound traffic from 0.0.0.0/0 on all ports.
+
+Resources:
+  InsecureSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: OpenToWorldSG
+      GroupDescription: Security group with all ports open to the internet (bad practice)
+      VpcId: vpc-12345678  # Replace with a valid VPC ID
+      SecurityGroupIngress:
+        - IpProtocol: "-1"
+          CidrIp: "0.0.0.0/0"

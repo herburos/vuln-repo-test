@@ -1,0 +1,214 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Launches IGW and an EC2 Instance in a VPC to test attack path and public exposure detections.
+
+Parameters:
+  VpcId:
+    Type: String
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Description: The ID of the AMI to use for EC2 instances
+    Default: ami-0474411b350de35fb
+  PublicSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: The ID of the subnet where EC2 instances will be launched
+
+Resources:
+  
+  InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupDescription: SecurityGroup to test PLERION-AWS-194
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: TagWithATab
+          Value: "TagWithATab  "
+        - Key: TagWithASpace
+          Value: "TagWithASpace "
+        - Key: TagWithAManualTab
+          Value: "TagWithAManualTab\t"
+
+  InstanceSecurityGroupAllowAll:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupDescription: SecurityGroup to test PLERION-AWS-194
+      SecurityGroupIngress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: TagWithATab
+          Value: "TagWithATab  "
+        - Key: TagWithASpace
+          Value: "TagWithASpace "
+        - Key: TagWithAManualTab
+          Value: "TagWithAManualTab\t"
+
+  AttackPathInstanceIamRole:
+    Type: "AWS::IAM::Role"
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - "sts:AssumeRole"
+
+  LoopingLambdaIamRole:
+    Type: "AWS::IAM::Role"
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - lambda.amazonaws.com
+            Action:
+              - "sts:AssumeRole"
+
+  LoopingLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: nodejs18.x
+      Role: !GetAtt LoopingLambdaIamRole.Arn
+      FunctionName: looping-lambda
+      Handler: index.handler
+      Code:
+        ZipFile: |
+          exports.handler = async function(event) {
+            return {}
+          };
+      Description: List Amazon S3 buckets in us-east-1.
+      TracingConfig:
+        Mode: Active
+
+  AttackPathIamPolicy:
+    Type: "AWS::IAM::Policy"
+    Properties:
+      PolicyName: "AttackPathEC2AccessS3"
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Action: "s3:GetObject"
+            Resource: !Sub "arn:aws:s3:::${AttackPathCrownJewelsBucket}/*"
+          - Effect: Allow
+            Action:
+              - "kms:Decrypt"
+            Resource: !Sub "arn:aws:kms:*:${AWS::AccountId}:key/*"
+          - Effect: Allow
+            Action:
+              - "lambda:InvokeFunction"
+            Resource: !GetAtt LoopingLambda.Arn
+      Roles:
+        - !Ref AttackPathInstanceIamRole
+        - !Ref LoopingLambdaIamRole
+
+  AttackPathInstanceIAMProfile:
+    Type: "AWS::IAM::InstanceProfile"
+    Properties:
+      Path: "/"
+      Roles:
+        - !Ref AttackPathInstanceIamRole
+
+  AttackPathCrownJewelsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  AttackPathInstanceWithCrownJewel:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: t3a.nano
+      IamInstanceProfile: !Ref AttackPathInstanceIAMProfile
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: "true"
+          DeviceIndex: "0"
+          GroupSet:
+            - Ref: InstanceSecurityGroup
+          SubnetId: !Ref PublicSubnetId
+      Tags:
+        - Key: tagWithAObject
+          Value: '{"serial-number":"6","partner-serial-number":"6","failover-mode":"PrivateIP","version":"6.6.6"}'
+  AttackPathInstanceWithoutCrownJewel:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: t3a.nano
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: "true"
+          DeviceIndex: "0"
+          GroupSet:
+            - Ref: InstanceSecurityGroup
+            - Ref: InstanceSecurityGroupAllowAll
+          SubnetId: !Ref PublicSubnetId
+      Tags:
+        - Key: tagWithAObject
+          Value: '{"serial-number":"6","partner-serial-number":"6","failover-mode":"PrivateIP","version":"6.6.6"}'
+
+  IamRoleWithOverlyPermissivePrivileges:
+    Type: "AWS::IAM::Role"
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - "sts:AssumeRole"
+
+  IamPolicyWithOverlyPermissivePrivileges:
+    Type: "AWS::IAM::Policy"
+    Properties:
+      PolicyName: "AttackPathEC2AccessS3"
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Action: "s3:*"
+            Resource: "*"
+      Roles:
+        - !Ref IamRoleWithOverlyPermissivePrivileges
+
+  IAMProfileWithOverlyPermissivePrivileges:
+    Type: "AWS::IAM::InstanceProfile"
+    Properties:
+      Path: "/"
+      Roles:
+        - !Ref IamRoleWithOverlyPermissivePrivileges
+
+  PublicInstanceWithPermissivePrivileges:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: t3a.nano
+      IamInstanceProfile: !Ref IAMProfileWithOverlyPermissivePrivileges
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: "true"
+          DeviceIndex: "0"
+          GroupSet:
+            - Ref: InstanceSecurityGroupAllowAll
+          SubnetId: !Ref PublicSubnetId
+      Tags:
+        - Key: Name
+          Value: "PublicInstanceWithPermissivePrivileges"

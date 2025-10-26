@@ -1,0 +1,182 @@
+# Deployment example in sandbox6
+# aws cloudformation deploy --stack-name public-ec2-without-dns \
+# --template-file ./attack-path/public-ec2-without-dns.yml --region ap-southeast-1 \
+# --capabilities CAPABILITY_NAMED_IAM \
+# --tags Owner=hemen.estefaie@plerion.com ServiceOwner=AD \
+# Purpose=AD-ATTACK-PATH
+
+AWSTemplateFormatVersion: "2010-09-09"
+Description: CloudFormation template for a public EC2 instance with public IP, no Public DNS, listening on port 22, and a newly created VPC and subnet.
+
+Parameters:
+  AmiId:
+    Type: String
+    Description: The AMI ID to use for launching the EC2 instance.
+    Default: ami-0ad522a4a529e7aa8
+
+  InstanceType:
+    Type: String
+    Default: t3.nano
+    AllowedValues:
+      - t3.nano
+      - t3.micro
+      - t2.nano
+      - t2.micro
+    Description: Choose the EC2 instance type. The cheapest option is t3.nano.
+
+  SubnetCidr:
+    Type: String
+    Default: 10.0.1.0/24
+    Description: The CIDR block for the new subnet.
+
+  VpcCidr:
+    Type: String
+    Default: 10.0.0.0/16
+    Description: The CIDR block for the new VPC.
+
+Resources:
+  # Create a new VPC with DNS hostnames disabled
+  MyVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsHostnames: false # Disable public DNS hostnames
+      EnableDnsSupport: true # Enable DNS resolution support
+      Tags:
+        - Key: Name
+          Value: "MyCustomVPC"
+
+  # Create a new Internet Gateway for the VPC
+  MyInternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: "MyInternetGateway"
+
+  # Attach the Internet Gateway to the VPC
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref MyVPC
+      InternetGatewayId: !Ref MyInternetGateway
+
+  # Create a new Public Subnet in the VPC
+  MyPublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref MyVPC
+      CidrBlock: !Ref SubnetCidr
+      MapPublicIpOnLaunch: true # Ensure public IP is assigned automatically
+      AvailabilityZone: !Select
+        - 0
+        - !GetAZs
+          Ref: AWS::Region
+      Tags:
+        - Key: Name
+          Value: "MyPublicSubnet"
+
+  # Create a Route Table for the VPC
+  MyRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref MyVPC
+      Tags:
+        - Key: Name
+          Value: "MyRouteTable"
+
+  # Create a route to the Internet Gateway in the Route Table
+  PublicRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref MyRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref MyInternetGateway
+
+  # Associate the Route Table with the Public Subnet
+  RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref MyPublicSubnet
+      RouteTableId: !Ref MyRouteTable
+
+  # Create a Security Group to allow SSH access
+  MySecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: "Allow SSH access"
+      VpcId: !Ref MyVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0 # Allow SSH access from anywhere
+      Tags:
+        - Key: Name
+          Value: "MySecurityGroup"
+
+  # Create an IAM Role with overly permissive privileges
+  MyInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Path: "/"
+      Policies:
+        - PolicyName: OverlyPermissivePolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: "s3:*"
+                Resource: "*"
+
+  # Create an Instance Profile for the IAM Role
+  MyInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Path: "/"
+      Roles:
+        - !Ref MyInstanceRole
+
+  # Create the EC2 instance
+  MyEC2Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref MyPublicSubnet
+      SecurityGroupIds:
+        - !Ref MySecurityGroup
+      IamInstanceProfile: !Ref MyInstanceProfile
+      ImageId: !Ref AmiId
+      Tags:
+        - Key: Name
+          Value: "MyPublicInstanceWithoutDNS"
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          yum update -y
+          yum install -y nginx
+          service nginx start
+          chkconfig nginx on
+          # Start listening on port 22
+          echo "EC2 instance is ready and listening on port 22 for SSH access."
+
+Outputs:
+  InstancePublicIP:
+    Description: "Public IP address of the EC2 instance"
+    Value: !GetAtt MyEC2Instance.PublicIp
+  InstanceID:
+    Description: "Instance ID of the created EC2 instance"
+    Value: !Ref MyEC2Instance
+  SubnetId:
+    Description: "The ID of the created Subnet"
+    Value: !Ref MyPublicSubnet
+  VpcId:
+    Description: "The ID of the created VPC"
+    Value: !Ref MyVPC

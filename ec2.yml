@@ -1,0 +1,159 @@
+# Deployment example in sandbox1
+# aws cloudformation deploy --stack-name attack-path-ec2 \
+# --template-file ./attack-path/ec2.yml --region ap-southeast-2 \
+# --capabilities CAPABILITY_NAMED_IAM --parameter-overrides \
+# Owner=AD VpcId=vpc-06c55798d102d937b \
+# SubnetCidr=172.31.48.0/20 \
+# --tags Owner=AD Purpose=AD-ATTACK-PATH
+
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Launches IGW and an EC2 Instance in a VPC to test attack path and public exposure detections.
+
+Parameters:
+  Owner:
+    Type: String
+  VpcId:
+    Type: String
+  SubnetCidr:
+    Type: String
+
+Resources:
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      MapPublicIpOnLaunch: true
+      CidrBlock: !Ref SubnetCidr
+      AvailabilityZone: !Select
+        - 0
+        - Fn::GetAZs: !Ref 'AWS::Region'
+      VpcId: !Ref VpcId
+
+  InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupDescription: SecurityGroup to test PLERION-AWS-194
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 49999
+          ToPort: 49999
+          CidrIp: 0.0.0.0/0
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 49999
+          ToPort: 49999
+          CidrIp: 0.0.0.0/0
+
+  InstanceSecurityGroupAllowAll:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupDescription: SecurityGroup to test PLERION-AWS-194
+      SecurityGroupIngress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+  AttackPathInstanceIamRole:
+    Type: 'AWS::IAM::Role'
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+            - 'sts:AssumeRole'
+
+  LoopingLambdaIamRole:
+    Type: 'AWS::IAM::Role'
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - lambda.amazonaws.com
+            Action:
+            - 'sts:AssumeRole'
+
+  LoopingLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: nodejs18.x
+      Role: !GetAtt LoopingLambdaIamRole.Arn
+      FunctionName: looping-lambda
+      Handler: index.handler
+      Code:
+        ZipFile: |
+          exports.handler = async function(event) {
+            return {}
+          };
+      Description: List Amazon S3 buckets in us-east-1.
+      TracingConfig:
+        Mode: Active
+
+  AttackPathIamPolicy:
+    Type: 'AWS::IAM::Policy'
+    Properties:
+      PolicyName: "AttackPathEC2AccessS3"
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Action: 's3:GetObject'
+            Resource: !Sub "arn:aws:s3:::${AttackPathCrownJewelsBucket}/*"
+          - Effect: Allow
+            Action:
+              - 'lambda:InvokeFunction'
+            Resource: !GetAtt LoopingLambda.Arn
+      Roles:
+        - !Ref AttackPathInstanceIamRole
+        - !Ref LoopingLambdaIamRole
+
+  AttackPathInstanceIAMProfile:
+    Type: 'AWS::IAM::InstanceProfile'
+    Properties:
+      Path: "/"
+      Roles:
+        - !Ref AttackPathInstanceIamRole
+
+  AttackPathCrownJewelsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  AttackPathInstanceWithCrownJewel:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: ami-0310483fb2b488153
+      InstanceType: t3a.nano
+      IamInstanceProfile: !Ref AttackPathInstanceIAMProfile
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: "true"
+          DeviceIndex: "0"
+          GroupSet:
+            - Ref: InstanceSecurityGroup
+          SubnetId:
+            Ref: PublicSubnet
+
+  AttackPathInstanceWithoutCrownJewel:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: ami-06e2b86bab2edf4ee
+      InstanceType: t3a.nano
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: "true"
+          DeviceIndex: "0"
+          GroupSet:
+            - Ref: InstanceSecurityGroup
+            - Ref: InstanceSecurityGroupAllowAll
+          SubnetId:
+            Ref: PublicSubnet

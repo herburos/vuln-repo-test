@@ -1,0 +1,29 @@
+{
+  "private": true,
+  "scripts": {
+    "build": "turbo run build",
+    "clean": "turbo clean",
+    "lint": "turbo run lint",
+    "deploy": "turbo run deploy",
+    "format": "prettier --write \"**/*.{ts,tsx,md}\"",
+    "test": "turbo run test",
+    "bump-version": "changeset && changeset version",
+    "publish-packages": "changeset publish",
+    "publish-alpha": "changeset && changeset pre enter alpha && changeset version && changeset publish && changeset pre exit",
+    "migrate-up": "turbo run migrate-up",
+    "migrate-down": "turbo run migrate-down",
+    "local": "turbo run local"
+  },
+  "devDependencies": {
+    "@turbo/gen": "^1.9.8",
+    "prettier": "^2.8.8",
+    "turbo": "^1.9.8",
+    "@changesets/cli": "^2.26.1"
+  },
+  "name": "service-template",
+  "packageManager": "npm@9.6.7",
+  "workspaces": [
+    "service",
+    "packages/*"
+  ]
+}

@@ -1,0 +1,323 @@
+# Deployment example in sandbox6
+# aws cloudformation deploy --stack-name attack-path-ecs \
+# --template-file ./attack-path/ecs.yml --region ap-southeast-2 \
+# --capabilities CAPABILITY_NAMED_IAM --parameter-overrides \
+# VpcId=vpc-00ad9d7eb458e78e2 \
+# Subnet1Cidr=172.31.64.0/20 Subnet2Cidr=172.31.80.0/20 \
+# --tags Owner=hemen.estefaie@plerion.com ServiceOwner=AD \
+# Purpose=AD-ATTACK-PATH
+
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Launch ECS Task Definitions in public subnets to test attack path and public exposure detections.
+
+Parameters:
+  VpcId:
+    Type: String
+  Subnet1Cidr:
+    Type: String
+  Subnet2Cidr:
+    Type: String
+
+Resources:
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      MapPublicIpOnLaunch: true
+      CidrBlock: !Ref Subnet1Cidr
+      AvailabilityZone: !Select
+        - 0
+        - Fn::GetAZs: !Ref "AWS::Region"
+      VpcId: !Ref VpcId
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      MapPublicIpOnLaunch: true
+      CidrBlock: !Ref Subnet2Cidr
+      AvailabilityZone: !Select
+        - 1
+        - Fn::GetAZs: !Ref "AWS::Region"
+      VpcId: !Ref VpcId
+
+  AttackPathIamPolicy:
+    Type: "AWS::IAM::Policy"
+    Properties:
+      PolicyName: !Sub "${AWS::StackName}-AttackPathEC2AccessS3"
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Action: "s3:GetObject"
+            Resource: !Sub "arn:aws:s3:::${AttackPathCrownJewelsBucket}/*"
+      Roles:
+        - !Ref AttackPathInstanceIamRole
+        - !Ref AttackPathEcsIamRoleWithCrownJewel
+
+  AttackPathInstanceIamRole:
+    Type: "AWS::IAM::Role"
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - "sts:AssumeRole"
+
+  AttackPathInstanceIAMProfile:
+    Type: "AWS::IAM::InstanceProfile"
+    Properties:
+      Path: "/"
+      Roles:
+        - !Ref AttackPathInstanceIamRole
+
+  AttackPathCrownJewelsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  AttackPathSecurityGroupEcs:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupDescription: SecurityGroup to test public ecs
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 7998
+          ToPort: 7998
+          CidrIp: 0.0.0.0/0
+
+  AttackPathEcsIamRoleWithCrownJewel:
+    Type: "AWS::IAM::Role"
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ecs-tasks.amazonaws.com
+            Action:
+              - "sts:AssumeRole"
+      RoleName: !Sub "${AWS::StackName}-AttackPathEcsIamRoleWithCrownJewel"
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  # Uncomment if the role does not exist
+  # EcsRole:
+  #   Type: "AWS::IAM::ServiceLinkedRole"
+  #   Properties:
+  #     AWSServiceName: "ecs.amazonaws.com"
+  #     Description: "Role to enable Amazon ECS to manage your cluster."
+
+  AttackPathEcsClusterWithCrownJewel:
+    Type: AWS::ECS::Cluster
+    DependsOn:
+      # - EcsRole
+      - AttackPathEcsIamRoleWithCrownJewel
+    Properties:
+      ClusterName: !Sub "${AWS::StackName}-AttackPathEcsClusterWithCrownJewel"
+      CapacityProviders:
+        - FARGATE
+
+  PlerionAws755case001:
+    Type: AWS::ECS::TaskDefinition
+    Description: "ECS task definition, ContainerPort: 7998, NACL allows 7998, Security group (non-default) allows 7998, Access to crown jewels"
+    Properties:
+      Family: PlerionAws755case001
+      Cpu: 1024
+      Memory: 2048
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !Ref AttackPathEcsIamRoleWithCrownJewel
+      ContainerDefinitions:
+        - Name: ecs-ecr-alpine
+          Essential: true
+          Image: "nginx:1.19.1-alpine-perl"
+          PortMappings:
+            - ContainerPort: 7998
+
+  PlerionAws755case001Service:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref AttackPathEcsClusterWithCrownJewel
+      TaskDefinition: !Ref PlerionAws755case001
+      ServiceName: !Sub "${AWS::StackName}-PlerionAws755case001Service"
+      DesiredCount: 1
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets:
+            - !Ref PublicSubnet1
+            - !Ref PublicSubnet2
+          SecurityGroups:
+            - !Ref AttackPathSecurityGroupEcs
+
+  PlerionAws755case002:
+    Type: AWS::ECS::TaskDefinition
+    Description: "ECS task definition, ContainerPort: 7999, NACL ALLOWS 7999, Security group (non-default) BLOCKS 7999, Access to crown jewels"
+    Properties:
+      Family: PlerionAws755case002
+      Cpu: 256
+      Memory: 512
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !Ref AttackPathEcsIamRoleWithCrownJewel
+      ContainerDefinitions:
+        - Name: ecs-ecr-alpine
+          Essential: true
+          Image: "nginx:1.19.1-alpine-perl"
+          PortMappings:
+            - ContainerPort: 7999
+
+  PlerionAws755case002Service:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref AttackPathEcsClusterWithCrownJewel
+      TaskDefinition: !Ref PlerionAws755case002
+      ServiceName: !Sub "${AWS::StackName}-PlerionAws755case002Service"
+      DesiredCount: 1
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets:
+            - !Ref PublicSubnet1
+            - !Ref PublicSubnet2
+          SecurityGroups:
+            - !Ref AttackPathSecurityGroupEcs
+
+  PlerionAws755case003:
+    Type: AWS::ECS::TaskDefinition
+    Description: "ECS task definition, ContainerPort: 7998, NACL ALLOWS 7998, Security group (default) ALLOWS 7998, Access to crown jewels"
+    Properties:
+      Family: PlerionAws755case003
+      Cpu: 1024
+      Memory: 2048
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !Ref AttackPathEcsIamRoleWithCrownJewel
+      ContainerDefinitions:
+        - Name: ecs-ecr-alpine
+          Essential: true
+          Image: "nginx:1.19.1-alpine-perl"
+          PortMappings:
+            - ContainerPort: 7998
+
+  PlerionAws755case003Service:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref AttackPathEcsClusterWithCrownJewel
+      TaskDefinition: !Ref PlerionAws755case003
+      ServiceName: !Sub "${AWS::StackName}-PlerionAws755case003Service"
+      DesiredCount: 1
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets:
+            - !Ref PublicSubnet1
+            - !Ref PublicSubnet2
+
+  PlerionAws755case004:
+    Type: AWS::ECS::TaskDefinition
+    Description: "ECS task definition, ContainerPort: 7998, NACL ALLOWS 7999, Security group (default) BLOCKS 7999, Access to crown jewels"
+    Properties:
+      Family: PlerionAws755case004
+      Cpu: 1024
+      Memory: 2048
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !Ref AttackPathEcsIamRoleWithCrownJewel
+      ContainerDefinitions:
+        - Name: ecs-ecr-alpine
+          Essential: true
+          Image: "nginx:1.19.1-alpine-perl"
+          PortMappings:
+            - ContainerPort: 7999
+
+  PlerionAws755case004Service:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref AttackPathEcsClusterWithCrownJewel
+      TaskDefinition: !Ref PlerionAws755case004
+      ServiceName: !Sub "${AWS::StackName}-PlerionAws755case004Service"
+      DesiredCount: 1
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets:
+            - !Ref PublicSubnet1
+            - !Ref PublicSubnet2
+
+  AttackPathEcsIamRoleWithoutCrownJewel:
+    Type: "AWS::IAM::Role"
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ecs-tasks.amazonaws.com
+            Action:
+              - "sts:AssumeRole"
+      RoleName: !Sub "${AWS::StackName}-AttackPathEcsIamRoleWithoutCrownJewel"
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  AttackPathEcsClusterWithoutCrownJewel:
+    Type: AWS::ECS::Cluster
+    DependsOn:
+      # - EcsRole
+      - AttackPathEcsIamRoleWithoutCrownJewel
+    Properties:
+      ClusterName: !Sub "${AWS::StackName}-AttackPathEcsClusterWithoutCrownJewel"
+      CapacityProviders:
+        - FARGATE
+
+  AttackPathEcsTaskDefinitionWithoutCrownJewel:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: AttackPathEcsTaskDefinitionWithoutCrownJewel
+      Cpu: 1024
+      Memory: 2048
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !Ref AttackPathEcsIamRoleWithoutCrownJewel
+      ContainerDefinitions:
+        - Name: ecs-ecr-alpine
+          Essential: true
+          Image: "nginx:1.19.1-alpine-perl"
+          PortMappings:
+            - ContainerPort: 7998
+
+  AttackPathEcsServiceWithoutCrownJewel:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref AttackPathEcsClusterWithoutCrownJewel
+      TaskDefinition: !Ref AttackPathEcsTaskDefinitionWithoutCrownJewel
+      ServiceName: !Sub "${AWS::StackName}-AttackPathEcsServiceWithoutCrownJewel"
+      DesiredCount: 1
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets:
+            - !Ref PublicSubnet1
+            - !Ref PublicSubnet2
+          SecurityGroups:
+            - !Ref AttackPathSecurityGroupEcs

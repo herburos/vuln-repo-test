@@ -1,0 +1,294 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Launch an EC2 instance in a VPC, public subnet, with a public IP, Fact check will be false due to Instance level firewall
+
+Parameters:
+  VpcId:
+    Type: String
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Description: The ID of the AMI to use for EC2 instances
+    Default: ami-0474411b350de35fb
+  PublicSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: The ID of the subnet where the EC2 instance will be launched
+
+Resources:
+  InstanceSecurityGroupAllowSSH:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupName: !Sub "${AWS::StackName}-InstanceSecurityGroup-allow-ssh"
+      GroupDescription: SecurityGroup Open port 22
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+
+  InstanceSecurityGroupAllowAll:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupName: !Sub "${AWS::StackName}-InstanceSecurityGroup-allow-all"
+      GroupDescription: SecurityGroup Open all ports
+      SecurityGroupIngress:
+        - IpProtocol: -1
+          FromPort: -1
+          ToPort: -1
+          CidrIp: 0.0.0.0/0
+    
+  InstanceSecurityGroupAllowHTTP:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupName: !Sub "${AWS::StackName}-InstanceSecurityGroup-allow-http"
+      GroupDescription: SecurityGroup Open port 80
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+
+
+  AttackPathInstanceIamRole:
+    Type: "AWS::IAM::Role"
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-AttackPathInstanceRole"
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - "sts:AssumeRole"
+
+  AttackPathIamPolicy:
+    Type: "AWS::IAM::Policy"
+    Properties:
+      PolicyName: !Sub "${AWS::StackName}-AttackPathEC2AccessS3"
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Action: "s3:GetObject"
+            Resource: !Sub "arn:aws:s3:::${AttackPathCrownJewelsBucket}/*"
+      Roles:
+        - !Ref AttackPathInstanceIamRole
+
+  AttackPathInstanceIAMProfile:
+    Type: "AWS::IAM::InstanceProfile"
+    Properties:
+      InstanceProfileName: !Sub "${AWS::StackName}-AttackPathInstanceProfile"
+      Path: "/"
+      Roles:
+        - !Ref AttackPathInstanceIamRole
+
+  AttackPathCrownJewelsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+
+  AttackPathInstanceAllowAllSecurityGroup:
+    Type: AWS::EC2::Instance
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-instance-sg-all"
+      ImageId: !Ref AmiId
+      InstanceType: t3a.nano
+      IamInstanceProfile: !Ref AttackPathInstanceIAMProfile
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: "true"
+          DeviceIndex: "0"
+          GroupSet:
+            - Ref: InstanceSecurityGroupAllowAll
+          SubnetId:
+            Ref: PublicSubnetId
+
+  AttackPathInstanceAllowAllSecurityGroupBlockedSSH:
+    Type: AWS::EC2::Instance
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-instance-sg-all-blocked-ssh"
+      ImageId: !Ref AmiId
+      InstanceType: t3a.nano
+      IamInstanceProfile: !Ref AttackPathInstanceIAMProfile
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          # Install iptables if not present (usually pre-installed)
+          which iptables || yum install -y iptables-services
+
+          # Flush existing rules
+          iptables -F
+
+          # Set default policies
+          iptables -P INPUT DROP
+          iptables -P FORWARD DROP
+          iptables -P OUTPUT ACCEPT
+
+          # Allow established connections
+          iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+
+          # Allow loopback
+          iptables -A INPUT -i lo -j ACCEPT
+
+          # Block port 22 explicitly (redundant with DROP policy but explicit)
+          iptables -A INPUT -p tcp --dport 22 -j DROP
+
+          # Save rules to persist across reboots
+          service iptables save
+          systemctl enable iptables
+          systemctl start iptables
+      
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: "true"
+          DeviceIndex: "0"
+          GroupSet:
+            - Ref: InstanceSecurityGroupAllowAll
+          SubnetId:
+            Ref: PublicSubnetId
+
+  AttackPathInstanceAllowSSHSecurityGroup:
+    Type: AWS::EC2::Instance
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-instance-sg-ssh-only"
+      ImageId: !Ref AmiId
+      InstanceType: t3a.nano
+      IamInstanceProfile: !Ref AttackPathInstanceIAMProfile
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: "true"
+          DeviceIndex: "0"
+          GroupSet:
+            - Ref: InstanceSecurityGroupAllowSSH
+          SubnetId:
+            Ref: PublicSubnetId
+  
+  AttackPathInstanceAllowSSHSecurityGroupBlockedSSH:
+    Type: AWS::EC2::Instance
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-instance-sg-ssh-only-blocked-ssh"
+      ImageId: !Ref AmiId
+      InstanceType: t3a.nano
+      IamInstanceProfile: !Ref AttackPathInstanceIAMProfile
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          # Install iptables if not present (usually pre-installed)
+          which iptables || yum install -y iptables-services
+
+          # Flush existing rules
+          iptables -F
+
+          # Set default policies
+          iptables -P INPUT DROP
+          iptables -P FORWARD DROP
+          iptables -P OUTPUT ACCEPT
+
+          # Allow established connections
+          iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+
+          # Allow loopback
+          iptables -A INPUT -i lo -j ACCEPT
+
+          # Block port 22 explicitly (redundant with DROP policy but explicit)
+          iptables -A INPUT -p tcp --dport 22 -j DROP
+
+          # Save rules to persist across reboots
+          service iptables save
+          systemctl enable iptables
+          systemctl start iptables
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: "true"
+          DeviceIndex: "0"
+          GroupSet:
+            - Ref: InstanceSecurityGroupAllowSSH
+          SubnetId:
+            Ref: PublicSubnetId
+
+  AttackPathInstanceAllowSSHAndHTTPSecurityGroup:
+    Type: AWS::EC2::Instance
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-instance-sg-ssh-http-only"
+      ImageId: !Ref AmiId
+      InstanceType: t3a.nano
+      IamInstanceProfile: !Ref AttackPathInstanceIAMProfile
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          # Update package list and install nginx
+          apt-get update
+          apt-get install -y nginx
+          
+          # Start nginx and enable it to start on boot
+          systemctl start nginx
+          systemctl enable nginx
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: "true"
+          DeviceIndex: "0"
+          GroupSet:
+            - Ref: InstanceSecurityGroupAllowSSH
+            - Ref: InstanceSecurityGroupAllowHTTP
+          SubnetId:
+            Ref: PublicSubnetId
+
+  AttackPathInstanceAllowSSHAndHTTPSecurityGroupBlockedAll:
+    Type: AWS::EC2::Instance
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-instance-sg-ssh-http-only-blocked-all"
+      ImageId: !Ref AmiId
+      InstanceType: t3a.nano
+      IamInstanceProfile: !Ref AttackPathInstanceIAMProfile
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          # Install iptables if not present (usually pre-installed)
+          which iptables || yum install -y iptables-services
+
+          # Flush existing rules
+          iptables -F
+
+          # Set default policies
+          iptables -P INPUT DROP
+          iptables -P FORWARD DROP
+          iptables -P OUTPUT ACCEPT
+
+          # Allow established connections
+          iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+
+          # Allow loopback
+          iptables -A INPUT -i lo -j ACCEPT
+
+          # Block port 22 explicitly (redundant with DROP policy but explicit)
+          iptables -A INPUT -p tcp --dport 22 -j DROP
+
+          # Save rules to persist across reboots
+          service iptables save
+          systemctl enable iptables
+          systemctl start iptables
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: "true"
+          DeviceIndex: "0"
+          GroupSet:
+            - Ref: InstanceSecurityGroupAllowSSH
+            - Ref: InstanceSecurityGroupAllowHTTP
+          SubnetId:
+            Ref: PublicSubnetId

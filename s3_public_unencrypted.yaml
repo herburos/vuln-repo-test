@@ -1,0 +1,12 @@
+
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Bad S3 Bucket - public, unencrypted, no logging
+
+Resources:
+  PublicBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: my-insecure-bucket
+      AccessControl: Private
+      WebsiteConfiguration:
+        IndexDocument: index.html
